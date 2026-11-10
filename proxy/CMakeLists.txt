@@ -38,7 +38,26 @@ target_compile_definitions(scskiller_d3d9 PRIVATE SCSK_RC_D3D9)
 target_include_directories(scskiller_d3d9 PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_link_options(scskiller_d3d9 PRIVATE /MAP /DELAYLOAD:shell32.dll /DELAYLOAD:ole32.dll)  # only admission at the first device uses them
 target_link_libraries(scskiller_d3d9 delayimp)
+# The 32-bit warm (Win32 build): NVIDIA keys a 32-bit process's D3D11 cache apart from a 64-bit one of the same exe name,
+# so a 32-bit D3D11 game is warmed by x86 builds of scskiller_warm.exe and the proxy, which only ever warm D3D11 items
+# (the app's x86\ folder). No AGS, Vulkan or recorder parts.
 if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+  add_library(scskiller SHARED proxy.cpp warm11.cpp d3d12.def version.rc)
+  set_target_properties(scskiller PROPERTIES OUTPUT_NAME d3d12)
+  target_include_directories(scskiller PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+  target_link_options(scskiller PRIVATE /MAP /DELAYLOAD:d3d11.dll /DELAYLOAD:d3dcompiler_47.dll /DELAYLOAD:dxgi.dll /DELAYLOAD:shell32.dll /DELAYLOAD:ole32.dll)
+  target_link_libraries(scskiller delayimp)
+  add_executable(scskiller_warm warm.cpp version.rc)
+  add_executable(scskiller_warm_segheap warm.cpp version.rc warm.manifest)
+  set_target_properties(scskiller_warm_segheap PROPERTIES OUTPUT_NAME scskiller_warm
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${CMAKE_CURRENT_BINARY_DIR}/Release/segheap RUNTIME_OUTPUT_DIRECTORY_DEBUG ${CMAKE_CURRENT_BINARY_DIR}/Debug/segheap
+    ARCHIVE_OUTPUT_DIRECTORY_RELEASE ${CMAKE_CURRENT_BINARY_DIR}/Release/segheap ARCHIVE_OUTPUT_DIRECTORY_DEBUG ${CMAKE_CURRENT_BINARY_DIR}/Debug/segheap)
+  foreach(t scskiller_warm scskiller_warm_segheap)
+    target_compile_definitions(${t} PRIVATE SCSK_RC_WARM SCSK_WARM_NO_VULKAN)
+    target_include_directories(${t} PRIVATE ${CMAKE_CURRENT_BINARY_DIR} third_party/vulkan)
+    target_link_options(${t} PRIVATE /LARGEADDRESSAWARE)  # 4 GB under WOW64
+    add_dependencies(${t} scskiller)
+  endforeach()
   return()
 endif()
 

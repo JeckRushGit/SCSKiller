@@ -481,6 +481,10 @@ Keyed on the exe name on every vendor, cached per shader, compiled at first use.
 stages a warm covers.
 
 - **NVIDIA, Intel:** state doesn't matter, every stage is warmed. On Intel a state change costs under 1 ms.
+- **32-bit games (NVIDIA):** a 32-bit process gets another key than a 64-bit one of the same exe name (measured with
+  Splinter Cell Blacklist), so a 32-bit D3D11 game is warmed by the Win32 build (`native\x86\`: `scskiller_warm.exe`,
+  its `segheap\` copy and a `d3d12.dll` that warms D3D11 items only, without Fossilize: `SCSK_WARM_NO_VULKAN`).
+  `Warmer.Warms32Bit` decides it; other vendors, DXVK and D3D12 stay unsupported until measured.
 - **AMD:** a VS recompiles per read input element and topology class, so one with vertex inputs is warmed only from
   recorded layouts (`'D'`, `Draws11`). GS and HS compile with their VS and aren't warmed. PS and CS are warmed behind a
   generated VS.

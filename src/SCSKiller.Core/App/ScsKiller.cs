@@ -1807,8 +1807,8 @@ public sealed partial class ScsKiller : IScsKiller
             Readiness.Unsupported => (GameStatus.Unsupported, check.Reason),
             _ when SourceNotReady(g, engine, out startFirst) is { } why => (GameStatus.Unsupported, why),
             _ when SandboxCompileOff(g) is { } why => (GameStatus.Unsupported, why),
-            // the 64-bit warm fills the 64-bit driver's cache, a 32-bit game reads another
-            _ when GameFiles.Is32Bit(g.ExePath) => (GameStatus.Unsupported, ThirtyTwoBitReason),
+            // the 64-bit warm fills the 64-bit driver's cache, a 32-bit game reads another: the x86 warm reaches some (Warms32Bit)
+            _ when GameFiles.Is32Bit(g.ExePath) && !Warmer.Warms32Bit(OwnDriver, g, engine) => (GameStatus.Unsupported, ThirtyTwoBitReason),
             // beside an anti-cheat its cache file is learned only in a session at the user's own risk
             _ when AmdVkUnlearned(rec, engine) => (GameStatus.NeedsRecording, antiCheat != AntiCheat.None ? AmdVkAntiCheatReason : AmdVkStartOnceReason),
             _ when CantReach(g, rec, gpuNow, engine) => (GameStatus.Unsupported, CantReachReason),

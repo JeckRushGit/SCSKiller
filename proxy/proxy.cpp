@@ -5242,9 +5242,13 @@ static const char* fs30_vt(uint64_t v) {
     for (int i = 0, s[3] = {0, SLOT_PRESENT, SLOT_PRESENT1}; i < 3; ++i)
         if (!read8((void**)v + s[i], fn[i]) || !fs30_in(fn[i]) || !fs30_mem(fn[i], PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))
             return "its wrapper's methods aren't code of the module that made it";
+#ifdef _WIN64
     DWORD64 base = 0;
     const RUNTIME_FUNCTION* rf = RtlLookupFunctionEntry(fn[1], &base, nullptr);
     return !rf || base + rf->BeginAddress != fn[1] ? "its wrapper's Present isn't a function of that module" : nullptr;
+#else
+    return "x86 has no unwind data to check its wrapper's Present against";  // the x86 build only warms, never records
+#endif
 }
 // The wrapper's vtable from what is registered on sc, read only: the value itself when it is one, else the first qword of
 // committed read-write memory it points to. Nothing of the wrapper is called. Null why and null vt: not registered yet. No
@@ -6178,6 +6182,14 @@ REAL_EXPORTS(DECL)
 #undef DECL
 void* real_Ordinal99;
 }
+#ifndef _WIN64
+// x64: stubs.asm. The x86 build is the 32-bit warm's (32-bit D3D11 games: NVIDIA keys their cache apart from a 64-bit
+// process of the same name), never installed in a game.
+#define STUB(n) extern "C" __declspec(naked) void stub_##n() { __asm jmp dword ptr [real_##n] }
+REAL_EXPORTS(STUB)
+STUB(Ordinal99)
+#undef STUB
+#endif
 
 using PFN_CreateDevice = HRESULT(WINAPI*)(IUnknown*, D3D_FEATURE_LEVEL, REFIID, void**);
 static PFN_CreateDevice real_CreateDevice;
@@ -6380,9 +6392,13 @@ static HRESULT STDMETHODCALLTYPE hk_createdevicefactory(ID3D12SDKConfiguration1*
     if (SUCCEEDED(hr) && pp) hook_factory((IUnknown*)*pp);
     return hr;
 }
-// PEB->LoaderLock (x64 offset 0x110) owned by this thread: a DllMain chain. Unknown counts as held.
+// PEB->LoaderLock (x64 offset 0x110, x86 0xa0) owned by this thread: a DllMain chain. Unknown counts as held.
 static bool loader_lock_held() {
+#ifdef _WIN64
     void* cs = *(void* const*)((const uint8_t*)__readgsqword(0x60) + 0x110);
+#else
+    void* cs = *(void* const*)((const uint8_t*)__readfsdword(0x30) + 0xa0);
+#endif
     return !g_cs_locked || !cs || g_cs_locked(cs);
 }
 extern "C" HRESULT WINAPI Proxy_D3D12GetInterface(REFCLSID clsid, REFIID riid, void** pp) {
@@ -6777,6 +6793,11 @@ extern "C" {
 REAL11_EXPORTS(DECL)
 #undef DECL
 }
+#ifndef _WIN64
+#define STUB(n) extern "C" __declspec(naked) void stub_##n() { __asm jmp dword ptr [real_##n] }
+REAL11_EXPORTS(STUB)
+#undef STUB
+#endif
 
 // The folder of a module's path as the loader reports it, with the trailing backslash.
 static std::wstring module_dir(HMODULE m) {

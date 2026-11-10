@@ -71,9 +71,13 @@
 #include <memory>
 #include <set>
 #define VK_NO_PROTOTYPES
+#ifdef SCSK_WARM_NO_VULKAN  // the x86 build (32-bit D3D11 games): no Fossilize, no Vulkan warm
+#include <vulkan/vulkan_core.h>
+#else
 #include <vulkan/vulkan.h>
 #include "fossilize_db.hpp"
 #include "fossilize_external_replayer.hpp"
+#endif
 #include "warm_items.h"
 #include "gen_mem.h"
 
@@ -913,6 +917,7 @@ static int vk_device_index(uint64_t luid, std::string* driver = nullptr) {
     return found;
 }
 
+#ifndef SCSK_WARM_NO_VULKAN
 // A copy of a .foz without the pipelines in out: entries are copied as they are (16-byte magic, then each entry's
 // 40-character name, 16-byte header with its stored size first, payload). False if it can't be read or written.
 static bool foz_without(const std::wstring& from, const std::wstring& to, const std::set<std::pair<unsigned, Fossilize::Hash>>& out) {
@@ -1233,6 +1238,7 @@ static int vulkan_warm(const Opts& o, const std::wstring& work, const std::wstri
          unsupporteds, (GetTickCount64() - t0) / 1000.0, stopped ? "true" : "false", crashed.c_str());
     return 0;
 }
+#endif
 
 // IFEO UseLargePages on the game's exe name applies to our copy too, which can then fail fast in the CRT's startup
 static bool large_pages(const std::wstring& exe) {
@@ -1298,7 +1304,11 @@ static int parent(int argc, wchar_t** argv, bool vulkan) {
             for (size_t e = 0; (e = sub.find(L'\\', e)) != std::wstring::npos; ++e)
                 dirs.push_back(flat + sub.substr(0, e)), CreateDirectoryW(dirs.back().c_str(), nullptr), stage = dirs.back() + L"\\";
     }
+#ifdef SCSK_WARM_NO_VULKAN
+    if (vulkan) return fail(L"this x86 build has no Vulkan warm");
+#else
     if (vulkan) return vulkan_warm(o, work, exe, bin, flat, stage, dirs);
+#endif
     std::vector<std::wstring> layer;  // the --layer files staged (CopyFileW never overwrites a staged input)
     std::vector<std::wstring> agility;  // the --d3d12 files staged, as D3D12\<name>
     auto unput = [&](const std::wstring& name) {

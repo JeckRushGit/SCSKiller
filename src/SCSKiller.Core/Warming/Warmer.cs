@@ -124,8 +124,20 @@ public sealed class Warmer(IGpuVendorBackend vendor, string? warmExe = null) : I
     /// compiler threads queue on the process heap's lock. AMD's compiler is slower on the segment heap, so the others keep
     /// the NT heap. Both are named scskiller_warm.exe and stage themselves under the game's name. Off Windows a Vulkan warm
     /// runs the native scskiller_warm.</summary>
-    public static string ExeFor(GpuVendor vendor, bool vulkan = false) => vulkan && !OperatingSystem.IsWindows() ? "scskiller_warm"
-        : vendor == GpuVendor.Nvidia ? Path.Combine("segheap", "scskiller_warm.exe") : "scskiller_warm.exe";
+    public static string ExeFor(GpuVendor vendor, bool vulkan = false, bool x86 = false) => vulkan && !OperatingSystem.IsWindows() ? "scskiller_warm"
+        : Path.Combine(x86 ? X86Dir : "", vendor == GpuVendor.Nvidia ? Path.Combine("segheap", "scskiller_warm.exe") : "scskiller_warm.exe");
+
+    /// <summary>native\'s folder of the x86 builds (the DirectX 9 recorder, the 32-bit warm and its proxy d3d12.dll).</summary>
+    public const string X86Dir = "x86";
+
+    /// <summary>A 32-bit <paramref name="game"/> the x86 warm reaches: NVIDIA keys a 32-bit process's D3D11 cache apart from
+    /// a 64-bit one of the same exe name (measured: Splinter Cell Blacklist's Blacklist_DX11_game.exe, x86 got the game's key,
+    /// x64 another), so only an x86 process fills the game's. D3D11 on the system runtime alone: no D3D12 (the x86 build warms
+    /// D3D11 items only), no DXVK (its Vulkan cache's key isn't measured for 32-bit), and no other vendor (not measured).</summary>
+    public static bool Warms32Bit(GpuVendor vendor, Game game, EngineInfo? engine) =>
+        OperatingSystem.IsWindows() && vendor == GpuVendor.Nvidia && engine?.GraphicsApi is { } api
+        && api.StartsWith("D3D11", StringComparison.Ordinal) && !api.Contains("D3D12", StringComparison.Ordinal) && !api.Contains("Vulkan", StringComparison.Ordinal)
+        && DxvkDll(vendor, game.ExePath) == null;
 
     /// <summary>A Vulkan warm's environment: the game's driver-cache variables as it ran with them (the replayer inherits them,
     /// and with Steam's redirect the cache it fills is the game's), then <paramref name="env"/>.</summary>
@@ -160,8 +172,10 @@ public sealed class Warmer(IGpuVendorBackend vendor, string? warmExe = null) : I
         try
         {
             var own = GpuBackends.OwnDriver(vendor);
-            var exe = warmExe ?? NativeTools.Find(ExeFor(own, options.Vulkan))
-                      ?? throw new FileNotFoundException($"{ExeFor(own, options.Vulkan)} not found next to the app or in {Path.Combine("proxy", "build", "Release")}");
+            // a 32-bit game's cache is the 32-bit driver's: the x86 build fills it (Warms32Bit, checked by the game's status)
+            var x86 = !options.Vulkan && OperatingSystem.IsWindows() && Games.GameFiles.Is32Bit(game.ExePath);
+            var exe = warmExe ?? NativeTools.Find(ExeFor(own, options.Vulkan, x86))
+                      ?? throw new FileNotFoundException($"{ExeFor(own, options.Vulkan, x86)} not found next to the app or in {Path.Combine("proxy", x86 ? "build-x86" : "build", "Release")}");
             string? stagePath = null;
             var warmWork = host.WarmPath(workDir);
             // the game's D3D layer, runtime and AGS don't apply, and NVIDIA's Vulkan cache key is the file name alone (Linux: the
@@ -1166,9 +1180,12 @@ public static class NativeTools
         var app = AppContext.BaseDirectory;   // the published CLI lives in cli\ next to the app's native\
         foreach (var p in new[] { Path.Combine(app, "native", fileName), Path.Combine(app, fileName), Path.GetFullPath(Path.Combine(app, "..", "native", fileName)) })
             if (File.Exists(p)) return p;
+        // dev builds: an x86\ file is the Win32 build's (proxy\build-x86\Release, laid out as native\x86\)
+        var x86 = fileName.StartsWith(Warmer.X86Dir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
         for (var d = new DirectoryInfo(app); d != null; d = d.Parent)
         {
-            var p = Path.Combine(d.FullName, "proxy", "build", "Release", fileName);
+            var p = x86 ? Path.Combine(d.FullName, "proxy", "build-x86", "Release", fileName[(Warmer.X86Dir.Length + 1)..])
+                : Path.Combine(d.FullName, "proxy", "build", "Release", fileName);
             if (File.Exists(p)) return p;
         }
         return null;

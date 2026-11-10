@@ -6,7 +6,8 @@ Builds dist\SCSKiller\ and dist\SCSKiller.zip:
   cli\scskiller.exe        command line, self-contained, same Core project and commit, + the two codec DLLs
   cli\scskillerw.exe       the same CLI flagged as a GUI-subsystem exe: what the scheduled task runs (no console window)
   native\                  scskiller_warm.exe + the proxy d3d12.dll + the DirectX 9 recorder d3d9.dll (x86\ for 32-bit
-                           games) (the app looks in native\, the CLI in ..\native\)
+                           games, with the 32-bit D3D11 warm: scskiller_warm.exe, its segheap\ copy, d3d12.dll)
+                           (the app looks in native\, the CLI in ..\native\)
                            + scskiller_ags.dll (the same recorder as an AMD AGS wrapper, installed as a game's amd_ags_x64.dll)
                            + amd_ags_x64.dll (AMD AGS, downloaded by the proxy's CMake configure)
                            + segheap\scskiller_warm.exe (the same on the segment heap: NVIDIA's warm)
@@ -71,13 +72,15 @@ Copy-Item (Join-Path $build "Release\scskiller_warm.exe"), (Join-Path $build "Re
 New-Item -ItemType Directory -Force (Join-Path $native "segheap"), (Join-Path $native "preload") | Out-Null
 Copy-Item (Join-Path $build "Release\preload\*.dll") (Join-Path $native "preload")
 Copy-Item (Join-Path $build "Release\segheap\scskiller_warm.exe") (Join-Path $native "segheap")
-# the DirectX 9 recorder, also as x86 for 32-bit games: a Win32 build of the same CMake project makes only it
+# the DirectX 9 recorder and the 32-bit D3D11 warm, x86 for 32-bit games: a Win32 build of the same CMake project makes only them
 $build86 = Join-Path $repo "proxy\build-x86"
 Run cmake @("-S", (Join-Path $repo "proxy"), "-B", $build86, "-A", "Win32", "-DSCSK_VERSION=$scskVersion")
 Run cmake @("--build", $build86, "--config", "Release")
 New-Item -ItemType Directory -Force (Join-Path $native "x86") | Out-Null
 Copy-Item (Join-Path $build "Release\d3d9.dll") $native
-Copy-Item (Join-Path $build86 "Release\d3d9.dll") (Join-Path $native "x86")
+Copy-Item (Join-Path $build86 "Release\d3d9.dll"), (Join-Path $build86 "Release\d3d12.dll"), (Join-Path $build86 "Release\scskiller_warm.exe") (Join-Path $native "x86")
+New-Item -ItemType Directory -Force (Join-Path $native "x86\segheap") | Out-Null
+Copy-Item (Join-Path $build86 "Release\segheap\scskiller_warm.exe") (Join-Path $native "x86\segheap")
 if ($NativeOnly) { Write-Host "dist\SCSKiller\native only"; return }
 
 # 2. app + CLI
@@ -159,7 +162,8 @@ foreach ($n in @(
 #    runtimeconfig.json listing includedFrameworks rather than a shared framework
 $expected = "SCSKiller.exe", "oodle-data-shared.dll", "zlib-ng2.dll", "cli\scskiller.exe", "cli\scskillerw.exe",
     "cli\oodle-data-shared.dll", "cli\zlib-ng2.dll", "native\scskiller_warm.exe", "native\segheap\scskiller_warm.exe", "native\d3d12.dll", "native\amd_ags_x64.dll", "native\scskiller_ags.dll", "native\fossilize-replay.exe",
-    "native\VkLayer_scskiller.dll", "native\d3d9.dll", "native\x86\d3d9.dll", "native\preload\winmm.dll", "native\preload\version.dll", "native\preload\dinput8.dll",
+    "native\VkLayer_scskiller.dll", "native\d3d9.dll", "native\x86\d3d9.dll", "native\x86\d3d12.dll", "native\x86\scskiller_warm.exe", "native\x86\segheap\scskiller_warm.exe",
+    "native\preload\winmm.dll", "native\preload\version.dll", "native\preload\dinput8.dll",
     "hostfxr.dll", "coreclr.dll", "cli\hostfxr.dll", "cli\coreclr.dll", "Microsoft.WindowsAppRuntime.dll",
     "Microsoft.WindowsAppRuntime.Insights.Resource.dll", "libSkiaSharp.dll", "libHarfBuzzSharp.dll", "av_libglesv2.dll",
     "THIRD-PARTY-NOTICES.md", "LICENSE", "LICENSE-EXCEPTION.txt", "notices\dotnet-THIRD-PARTY-NOTICES.txt",
