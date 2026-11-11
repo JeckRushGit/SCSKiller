@@ -15,6 +15,10 @@ All notable changes to the SCSKiller app and command line. Versions follow [Sema
 
 **Fixed**
 
+- **War Thunder** on DirectX 12 compiles its pipelines with the root signatures the game creates again. Since its
+  November update the game writes its pipeline caches in a new format, SCSKiller no longer read from them that the game
+  keeps constant buffers out of descriptor tables, and every compile missed the game's pipelines. It compiles again on
+  its own.
 - ACE COMBAT 7: SKIES UNKNOWN compiles its materials' shaders (about 34,000) instead of only the engine's global ones,
   which made a cache of about 16 MB. Compile it again to include them.
 

@@ -65,20 +65,105 @@ public sealed class DagorReader : IEngineReader
     /// (dx12/rootSignaturesUsesCBVDescriptorRanges, plan-rules.json's dagor-cbv-ranges rule).</summary>
     public const string CbvRangesFork = "cbv-ranges";
 
-    /// <summary>The engine's dx12/rootSignaturesUsesCBVDescriptorRanges: flag 1 of cache\dx12.cache's header (CX12, version 34),
-    /// which the game writes after a DirectX 12 session. Without one, on: War Thunder's settings turn it on (its cache says so).</summary>
+    /// <summary>The engine's dx12/rootSignaturesUsesCBVDescriptorRanges, from the pipeline caches the game writes after a
+    /// DirectX 12 session: an older build's cache\dx12.cache has it as flag 1 of its header (CX12, version 34); a newer one's
+    /// (UgPL, and the dump's cache\dx12_*.cache, SDPL) as the byte after each pipeline's serialized desc in its name
+    /// (<see cref="CbvRangesFromNames"/>). Without a cache that tells, off: DagorEngine's default, and War Thunder's build of
+    /// November 2026 creates all of its pipelines without (its 1089 cached pipelines say so).</summary>
     internal static bool CbvRanges(Game game)
     {
+        var cache = GameFiles.Find(game.InstallDir, "cache");
         Span<byte> h = stackalloc byte[32];
         try
         {
-            using var f = Open(GameFiles.Find(game.InstallDir, @"cache\dx12.cache"));
+            using var f = Open(Path.Combine(cache, "dx12.cache"));
             if (f.ReadAtLeast(h, 32, throwOnEndOfStream: false) == 32 && h.StartsWith("CX12"u8) && BinaryPrimitives.ReadUInt32LittleEndian(h[4..]) == 34)
                 return (BinaryPrimitives.ReadUInt32LittleEndian(h[28..]) & 1) != 0;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-        return true;
+        try
+        {
+            if (!Directory.Exists(cache)) return false;
+            var files = new[] { Path.Combine(cache, "dx12.cache") }.Concat(Directory.EnumerateFiles(cache, "dx12_*.cache").Order(StringComparer.OrdinalIgnoreCase));
+            foreach (var path in files)
+                if (CbvRangesOf(path) is { } on) return on;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return false;
     }
+
+    static readonly Dictionary<string, (long Length, long Ticks, bool? On)> CbvSeen = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary><see cref="CbvRangesFromNames"/> of a newer build's pipeline cache (UgPL or SDPL, version 1), kept by its
+    /// length and time: the stamps ask on every scan, and a dump's cache is tens of MB.</summary>
+    static bool? CbvRangesOf(string path)
+    {
+        var file = new FileInfo(path);
+        if (!file.Exists || file.Length > MaxPipelineCache) return null;
+        lock (CbvSeen)
+            if (CbvSeen.TryGetValue(path, out var seen) && seen.Length == file.Length && seen.Ticks == file.LastWriteTimeUtc.Ticks) return seen.On;
+        bool? on = null;
+        try
+        {
+            var b = Read(path);
+            if (b.Length >= 8 && (b.AsSpan().StartsWith("LPgU"u8) || b.AsSpan().StartsWith("LPDS"u8)) && U(b, 4) == 1) on = CbvRangesFromNames(b);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+        lock (CbvSeen) CbvSeen[path] = (file.Length, file.LastWriteTimeUtc.Ticks, on);
+        return on;
+    }
+
+    const long MaxPipelineCache = 1L << 30;
+
+    /// <summary>Whether the pipelines of a Dagor pipeline library were created with constant buffers in descriptor ranges:
+    /// each pipeline is stored under its GroupPipelineNameStore name (drv3d_DX12 pipeline_cache.cpp), a null-terminated UTF-16
+    /// string of DagorEngine's base 85 (dag_base85.h: '!' + digit, a word of 0 as 'z', small words cut short by 'y', 'x', 'w')
+    /// of serialize_pipeline's bytes: its DescType (u32), the u64 end of the desc, the desc, then the
+    /// RootSignatureProperties byte (usesConstBufferRootDescriptors). The majority of the names; null when none decodes.</summary>
+    internal static bool? CbvRangesFromNames(ReadOnlySpan<byte> b)
+    {
+        int on = 0, off = 0;
+        var name = new List<char>();
+        for (var start = 0; start < 2; start++)
+        {
+            name.Clear();
+            for (var i = start; i + 1 < b.Length; i += 2)
+            {
+                if (b[i + 1] == 0 && b[i] is >= 33 and <= (byte)'z') { name.Add((char)b[i]); continue; }
+                if (name.Count >= MinName && b[i] == 0 && b[i + 1] == 0 && PropertiesByte(name) is { } p) { if (p != 0) on++; else off++; }
+                name.Clear();
+            }
+        }
+        return on + off == 0 ? null : on > off;
+    }
+
+    const int MinName = 16;
+
+    /// <summary>The RootSignatureProperties byte of one pipeline name; null when it isn't one.</summary>
+    static byte? PropertiesByte(List<char> s)
+    {
+        var bytes = new List<byte>(s.Count);
+        for (var i = 0; i < s.Count;)
+        {
+            ulong v = 0, pow = 1;
+            for (var k = 0; k < 5; k++, pow *= 85)
+            {
+                if (i >= s.Count) return null;
+                var c = s[i++];
+                if (k < 4 && c == 'z' - k) break;
+                if (c > 'u') return null;
+                v += (ulong)(c - 33) * pow;
+            }
+            if (v > uint.MaxValue) return null;
+            for (var k = 0; k < 4; k++) bytes.Add((byte)(v >> 8 * k));
+        }
+        if (bytes.Count < 12) return null;
+        var type = BitConverter.ToUInt32([.. bytes.GetRange(0, 4)]);
+        var end = BitConverter.ToUInt64([.. bytes.GetRange(4, 8)]);
+        return type <= MaxDescType && end >= 12 && end < (ulong)bytes.Count ? bytes[(int)end] : null;
+    }
+
+    const uint MaxDescType = 5;   // gpu_pipeline_serialization.cpp DescType: GraphicsPipeline ... PipelineStateSlim
 
     /// <summary>The dumps config.blk's compatibility mode selects (switching it changes which shaders the game loads), and the
     /// constant-buffer mode (<see cref="CbvRanges"/>: it changes every root signature the plan builds).</summary>
