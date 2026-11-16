@@ -106,14 +106,18 @@ public sealed class CarvedReader : IEngineReader
     internal const int Block = 8 << 20;
     const int MaxRecordGap = 32;   // bytes between two containers of one pipeline record (measured: 0 Gears, 8 SoT, 24 Resonance; packs 16+ or 64+)
 
-    public sealed record Loc(string Path, long Offset, int Size);
+    /// <summary>A container in a game file; <paramref name="Packed"/> &gt; 0: an LZO1X stream of that many bytes at Offset that
+    /// decodes to it (<see cref="PackedScan"/>).</summary>
+    public sealed record Loc(string Path, long Offset, int Size, int Packed = 0);
 
     /// <summary>Where each container was found (by SHA-1), per game id, from the last Index: ReadShaders re-slices it.
     /// ponytail: in memory only; persist beside the index if ReadShaders ever runs without an Index in the same process
     /// (it re-indexes then).</summary>
     readonly ConcurrentDictionary<string, IReadOnlyDictionary<string, Loc>> located = new();
 
-    public int ReaderVersion(EngineInfo engine) => engine.Family == Family && engine.Version.EndsWith(EmbeddedRootSignatures) ? 3 : 2;
+    /// <summary>4: DirectX 11 games, since shader PBOs' packed entries are read (<see cref="PackedScan"/>).</summary>
+    public int ReaderVersion(EngineInfo engine) => engine.Family == Family && engine.Version.EndsWith(EmbeddedRootSignatures) ? 3
+        : engine.GraphicsApi.StartsWith("D3D11", StringComparison.Ordinal) ? 4 : 2;
 
     public EngineInfo? Detect(Game game) => Detect(game, out _);
 
@@ -128,7 +132,7 @@ public sealed class CarvedReader : IEngineReader
         var perFile = new Dictionary<string, int>();
         int graphics = 0, compute = 0, dxil = 0, rts0 = 0;
         var dcs = DcsSaved(game);
-        var read = Walk(game.InstallDir, detect: true, (f, _, c) =>
+        var read = Walk(game.InstallDir, detect: true, (f, _, c, _) =>
         {
             var kind = Dxbc.Kind(c);
             if (kind < 0 || !seen.Add(Convert.ToHexStringLower(SHA1.HashData(c)))) return;
@@ -275,14 +279,14 @@ public sealed class CarvedReader : IEngineReader
         var platformOf = new Dictionary<string, string>(); // shaders a 32-lane GPU can't run (see LanePlatform)
         int graphics = 0, bad = 0;
         var dcs = DcsSaved(game);
-        var read = Walk(game.InstallDir, detect: false, (f, off, c) =>
+        var read = Walk(game.InstallDir, detect: false, (f, off, c, packed) =>
         {
             ct.ThrowIfCancellationRequested();
             var sha = Convert.ToHexStringLower(SHA1.HashData(c));
             var kind = Dxbc.Kind(c);
             if (!perFile.TryGetValue(f.FullName, out var seq)) perFile[f.FullName] = seq = [];
-            seq.Add((off, c.Length, kind, sha));
-            if (!locs.TryAdd(sha, new Loc(f.FullName, off, c.Length))) return; // same bytes seen before
+            seq.Add((off, packed > 0 ? packed : c.Length, kind, sha));   // the bytes it takes in the file
+            if (!locs.TryAdd(sha, new Loc(f.FullName, off, c.Length, packed))) return; // same bytes seen before
             rootSigs.See(c, sha, kind);
             if (kind < 0) return;
             try
@@ -314,7 +318,7 @@ public sealed class CarvedReader : IEngineReader
         {
             var rel = Rel(game, dcs, path);
             Stamp(path, rel);
-            if ((path == dawnFile ? dawnRuns : Records(seq)?.Select(r => (Run: r, Root: (string?)null)).ToList()) is { } runs)
+            if ((path == dawnFile ? dawnRuns : Records([.. seq.OrderBy(s => s.Off)])?.Select(r => (Run: r, Root: (string?)null)).ToList()) is { } runs)
                 foreach (var (run, root) in runs)
                 {
                     records++;
@@ -357,8 +361,14 @@ public sealed class CarvedReader : IEngineReader
             foreach (var (sha, at) in file.OrderBy(x => x.At.Offset))
             {
                 ct.ThrowIfCancellationRequested();
-                var b = new byte[at.Size];
-                if (RandomAccess.Read(h, b, at.Offset) == b.Length && Convert.ToHexStringLower(SHA1.HashData(b)) == sha) sink(sha, b);
+                var b = new byte[at.Packed > 0 ? at.Packed : at.Size];
+                if (RandomAccess.Read(h, b, at.Offset) != b.Length) continue;
+                if (at.Packed > 0)
+                {
+                    try { b = Lzo1x.Decompress(b, at.Size); }
+                    catch (InvalidDataException) { continue; }   // patched since: fails at replay, counted there
+                }
+                if (Convert.ToHexStringLower(SHA1.HashData(b)) == sha) sink(sha, b);
             }
         }
     }
@@ -411,7 +421,8 @@ public sealed class CarvedReader : IEngineReader
         return runs.Count > 0 && runs.All(Pipeline) && runs.Any(r => r.Count > 1) ? runs.Select(r => r.Select(x => x.Sha).ToList()).ToList() : null;
     }
 
-    delegate void Found(FileInfo file, long offset, ReadOnlySpan<byte> container);
+    /// <param name="packed">0: the container is the file's bytes at offset; else the LZO1X stream there, this long, decoded</param>
+    delegate void Found(FileInfo file, long offset, ReadOnlySpan<byte> container, int packed);
     internal delegate void Hit(long offset, ReadOnlySpan<byte> container);
 
     static readonly HashSet<string> NotShaders = new(StringComparer.OrdinalIgnoreCase)
@@ -421,15 +432,81 @@ public sealed class CarvedReader : IEngineReader
     };
 
     /// <summary>Shader/PSO-named files (the speed hint: every carver game measured names its shader files so), then the
-    /// rest, smallest first (shader packs are rarely a game's biggest files).</summary>
+    /// rest, smallest first (shader packs are rarely a game's biggest files). A Bohemia PBO whose table names a shader
+    /// cache (<see cref="ShaderPbo"/>) counts as named.</summary>
     static (List<FileInfo> Named, List<FileInfo> Other) Files(string dir)
     {
         var opts = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = 0, MaxRecursionDepth = 8 };
         var all = GameFiles.EnumerateFiles(new DirectoryInfo(dir), "*", opts).Where(f => f.Length >= 64 && !NotShaders.Contains(f.Extension) && !InMiddleware(dir, f.FullName)).ToList();
-        bool Named(FileInfo f) => Path.GetRelativePath(dir, f.FullName) is var rel
-            && (rel.Contains("shader", StringComparison.OrdinalIgnoreCase) || rel.Contains("pso", StringComparison.OrdinalIgnoreCase));
-        return (all.Where(Named).OrderBy(f => f.FullName, GameFiles.PathOrder).ToList(),
-            all.Where(f => !Named(f) && f.Length >= 64 << 10).OrderBy(f => f.Length).ThenBy(f => f.FullName, GameFiles.PathOrder).ToList());
+        var named = all.Where(f => Path.GetRelativePath(dir, f.FullName) is var rel
+            && (rel.Contains("shader", StringComparison.OrdinalIgnoreCase) || rel.Contains("pso", StringComparison.OrdinalIgnoreCase)) || ShaderPbo(f)).ToHashSet();
+        return (all.Where(named.Contains).OrderBy(f => f.FullName, GameFiles.PathOrder).ToList(),
+            all.Where(f => !named.Contains(f) && f.Length >= 64 << 10).OrderBy(f => f.Length).ThenBy(f => f.FullName, GameFiles.PathOrder).ToList());
+    }
+
+    /// <summary>A Bohemia PBO (Real Virtuality: Arma 3) whose entry table names a *.shdc file: the engine's shader caches
+    /// (Arma 3: Dta\bin.pbo, Shaders_{4,5}_0_{VS,PS,GS,CS,PP}.shdc, stored, raw DXBC after a "BIShaderCache-id" header;
+    /// measured 2026-11-16, 81 MB). Unnamed, it sat past the 512 MB sample among the game's hundreds of PBOs. Only the
+    /// table at the file's head is read: up to 64 KB, where a shader PBO's few entries are.</summary>
+    static bool ShaderPbo(FileInfo f)
+    {
+        if (!f.Extension.Equals(".pbo", StringComparison.OrdinalIgnoreCase)) return false;
+        try
+        {
+            using var s = f.OpenRead();
+            var head = new byte[(int)Math.Min(s.Length, 64 << 10)];
+            s.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
+            return head.AsSpan().IndexOf(".shdc\0"u8) >= 0;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    static readonly byte[] PackedTag = [0x00, 0xDD, 0xDD, 0x00], PackedSizeTag = [0x00, 0xEE, 0xEE, 0x00];
+
+    /// <summary>A shader PBO's packed cache entries (<see cref="ShaderPbo"/>): "00 DD DD 00", u32 size, "00 EE EE 00", u32
+    /// packed size, an LZO1X stream (<see cref="Lzo1x"/>) that decodes to one DXBC container. Its stored entries
+    /// ("11 22 22 11 00 BB BB 00 00 CC CC 00", u32 size, the container) are carved as any. Measured 2026-11-16, Arma 3: 9,061
+    /// of each, 2,585 distinct stored and 2,581 distinct packed shaders, none in both. <paramref name="hit"/> gets the
+    /// stream's offset, the container and the stream's size. Returns bytes read.</summary>
+    internal static long PackedScan(FileInfo f, byte[] buf, Action<long, byte[], int> hit, CancellationToken ct)
+    {
+        const int Head = 16;
+        try
+        {
+            using var h = File.OpenHandle(f.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, FileOptions.SequentialScan);
+            var len = RandomAccess.GetLength(h);
+            long read = 0;
+            for (long pos = 0; pos < len;)
+            {
+                ct.ThrowIfCancellationRequested();
+                var n = RandomAccess.Read(h, buf, pos);
+                if (n <= 0) break;
+                read += n;
+                var span = buf.AsSpan(0, n);
+                var next = pos + n < len && n > Head ? pos + n - Head + 1 : pos + n;   // an entry head cut by the block end is seen whole next time
+                for (var i = 0; span[i..].IndexOf(PackedTag) is var k and >= 0;)
+                {
+                    var at = i + k;
+                    i = at + 1;
+                    if (at + Head > n) break;
+                    var size = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(span[(at + 4)..]);
+                    var packed = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(span[(at + 12)..]);
+                    var off = pos + at + Head;
+                    if (!span.Slice(at + 8, 4).SequenceEqual(PackedSizeTag) || size <= 32 || size > Dxbc.MaxSize || packed <= 0 || off + packed > len) continue;
+                    ReadOnlySpan<byte> stream = at + Head + packed <= n ? span.Slice(at + Head, packed) : ReadAt(h, off, packed);
+                    byte[] c;
+                    try { c = Lzo1x.Decompress(stream, size); }
+                    catch (InvalidDataException) { continue; }
+                    if (!Dxbc.Valid(c)) continue;
+                    hit(off, c, packed);
+                    i = (int)Math.Min(at + Head + (long)packed, n);
+                    next = Math.Max(next, off + packed);
+                }
+                pos = next;
+            }
+            return read;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return 0; }
     }
 
     /// <summary>Carves the install; returns bytes read. Named files: whole (Detect: sampled). Other files only while
@@ -446,17 +523,18 @@ public sealed class CarvedReader : IEngineReader
         foreach (var f in named)
         {
             if (detect && (enough() || read >= DetectBudget)) return read;
-            read += Scan(f, buf, detect ? Windows(f.Length, NamedWindow) : [(0, f.Length)], (o, c) => found(f, o, c), ct);
+            read += Scan(f, buf, detect ? Windows(f.Length, NamedWindow) : [(0, f.Length)], (o, c) => found(f, o, c, 0), ct);
+            if (!detect && ShaderPbo(f)) read += PackedScan(f, buf, (o, c, packed) => found(f, o, c, packed), ct);
         }
         if (enough()) return read;
         foreach (var f in other)
         {
             if (read >= (detect ? DetectBudget : IndexSampleBudget) || detect && enough()) break;
             var w = Windows(f.Length, OtherWindow);
-            if (detect || w.Length == 1) { read += Scan(f, buf, w, (o, c) => found(f, o, c), ct); continue; }
+            if (detect || w.Length == 1) { read += Scan(f, buf, w, (o, c) => found(f, o, c, 0), ct); continue; }
             var hits = 0;
             read += Scan(f, buf, w, (_, _) => hits++, ct);
-            if (hits >= 16) read += Scan(f, buf, [(0, f.Length)], (o, c) => found(f, o, c), ct);
+            if (hits >= 16) read += Scan(f, buf, [(0, f.Length)], (o, c) => found(f, o, c, 0), ct);
         }
         return read;
     }
