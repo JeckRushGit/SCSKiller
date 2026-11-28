@@ -123,7 +123,8 @@ public static unsafe partial class RootSig
     /// <see cref="ReRule.CbvUavAbove"/>, CBVs and UAVs too the smallest above, as RE Village's: u0-u1 gets 4). Compute:
     /// the same once, visible to every stage, a table each, the largest CBV and SRV sizes and <see cref="ReRule.ComputeUavs"/>.
     /// Flags: input layout with a VS, a deny for each graphics stage the pipeline hasn't, the heap flag. Last, the bindless
-    /// tables (<see cref="ReRule.BindlessSpaces"/>; RE Village's recording: 18708 of 18710 PSOs rebuilt byte for byte).
+    /// tables (<see cref="ReRule.BindlessSpaces"/>; RE Village's recording: 18708 of 18710 PSOs rebuilt byte for byte; RE7's,
+    /// with the same parameters: 3131 of 3133, the other two a compute utility's UAV + SRV signature).
     /// Off NVIDIA a rule's <see cref="ReRule.OtherCbvBase"/> replaces the base, the CBV table sizes growing by the root CBVs it drops.</summary>
     public static Desc BuildRe(ReRule re, IReadOnlyDictionary<Stage, ShaderInfo> stages, bool nvidia = true)
     {

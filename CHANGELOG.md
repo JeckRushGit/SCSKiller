@@ -7,6 +7,8 @@ All notable changes to the SCSKiller app and command line. Versions follow [Sema
 **New**
 
 - **Arma Reforger** (Enfusion) compiles from its shader archive, without a recording, on NVIDIA.
+- **Resident Evil 7** (DirectX 12) compiles without a recording on NVIDIA: its root signatures are built as Resident
+  Evil Village's.
 - **Arma Reforger** can record an offline session without BattlEye, as ELDEN RING can without EasyAntiCheat: allow it on
   the game's page and confirm each launch, at your own risk. Steam must be running. Only single player and servers
   without BattlEye work in that session.

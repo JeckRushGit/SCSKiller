@@ -457,6 +457,16 @@
       "verified": true
     },
     {
+      "id": "re-re7",
+      "requires": ["rs.re.v1", "rs.re.v2"],
+      "match": {"family": "RE Engine", "fork": "re7"},
+      "rootSignature": {
+        "re": {"cbvBase": 4, "cbvSizes": [3, 10], "srvSizes": [2, 4, 8, 16, 32, 64, 128], "uavSizes": [2, 4, 8, 16], "computeUavs": 8,
+          "denyMesh": false, "cbvUavAbove": true, "bindlessSpaces": 8}
+      },
+      "verified": true
+    },
+    {
       "id": "re-re9demo",
       "requires": ["rs.re.v1", "rs.re.v2", "rs.re.v3", "rs.samplers.v1"],
       "match": {"family": "RE Engine", "fork": "re9demo"},
