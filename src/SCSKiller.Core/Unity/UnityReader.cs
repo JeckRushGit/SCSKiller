@@ -57,7 +57,10 @@ public sealed class UnityReader : IEngineReader
     static string PlayerBinary(string player, Game game) =>
         GameFiles.Find(player, "UnityPlayer.dll") is var dll && File.Exists(dll) ? dll : game.ExePath;
 
-    public int ReaderVersion(EngineInfo engine) => 2;
+    /// <summary>3 from 6000.5 (SerializedFile format 23: bundles' type trees read since), 2 before.</summary>
+    public int ReaderVersion(EngineInfo engine) =>
+        engine.Version.Split('.') is [var maj, var min, ..] && int.TryParse(maj, out var a) && int.TryParse(min, out var b)
+        && (a, b).CompareTo((6000, 5)) >= 0 ? 3 : 2;
 
     public EngineInfo? Detect(Game game)
     {

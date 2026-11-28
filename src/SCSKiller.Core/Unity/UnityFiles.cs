@@ -56,8 +56,18 @@ public static class UnityFiles
                 if (format >= 13) r.Skip((format < 16 ? cls < 0 : cls == 114) ? 32 : 16); // (script id +) type hash
                 if (!typeTree) continue;
                 if (format < 12 && format != 10) return null; // old recursive trees: Unity 4 and older
-                int nodes = r.Count(1 << 20), strings = r.Count(64 << 20);
-                r.Skip(nodes * (format >= 19 ? 32 : 24) + strings);
+                if (format >= 23)
+                {
+                    // 6000.5: a second 16-byte hash, then the tree's size and the tree ("mhtt", format, node and string
+                    // counts, nodes, strings)
+                    r.Skip(16);
+                    r.Skip(r.Count(64 << 20));
+                }
+                else
+                {
+                    int nodes = r.Count(1 << 20), strings = r.Count(64 << 20);
+                    r.Skip(nodes * (format >= 19 ? 32 : 24) + strings);
+                }
                 if (format >= 21) r.Skip(4 * r.Count(1 << 20));
             }
             if (format is >= 7 and < 14) r.I32(); // big id enabled
